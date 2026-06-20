@@ -14,15 +14,15 @@ import {
   type Tool,
   type Usage,
 } from "@earendil-works/pi-ai";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
-import { homedir } from "node:os";
+
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
-const BASE_URL = "https://console.cocore.dev/api/v1";
-const CONFIG_DIR = join(homedir(), ".pi", "agent");
-const CONFIG_PATH = join(CONFIG_DIR, "cocore-config.json");
+const BASE_URL =
+  process.env.COCORE_LOCAL_BASE_URL?.replace(/\/$/, "") ||
+  "http://127.0.0.1:1234/v1";
+const PROVIDER_ID = "cocore-local";
+const PROVIDER_NAME = "Co/Core (local)";
 
 // ── Retry configuration ──────────────────────────────────────────────────────
 
@@ -202,7 +202,6 @@ function streamCocore(
   (async () => {
     const maxRetries = options?.maxRetries ?? MAX_RETRIES;
     const signal = options?.signal;
-    const apiKey = options?.apiKey;
 
     // Detect model family for tool instruction injection
     const family = getModelFamily(model.id);
@@ -311,10 +310,7 @@ function streamCocore(
 
         console.log(`[cocore] sending request (attempt ${attempt + 1}/${maxRetries + 1})`);
 
-        const headers: Record<string, string> = {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
-        };
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
 
         // Merge model-level and provider-level headers
         if (model.headers) Object.assign(headers, model.headers);
@@ -617,7 +613,7 @@ function streamCocore(
  * Check if a model is served through the Co/Core provider.
  */
 function isCocoreModel(model: { model?: string; provider?: string }): boolean {
-  return model.provider === "cocore";
+  return model.provider === PROVIDER_ID;
 }
 
 /**
@@ -999,9 +995,7 @@ function fixCocoreToolCalls(
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
-interface CocoreConfig {
-  apiKey: string;
-}
+
 
 interface CocoreModelEntry {
   id: string;
@@ -1023,24 +1017,7 @@ interface ModelCapabilities {
   maxTokens: number;
 }
 
-// ── Config persistence ───────────────────────────────────────────────────────
 
-function loadConfig(): CocoreConfig | null {
-  try {
-    if (existsSync(CONFIG_PATH)) {
-      const raw = readFileSync(CONFIG_PATH, "utf-8");
-      return JSON.parse(raw) as CocoreConfig;
-    }
-  } catch {
-    // Corrupt or missing — treat as unconfigured
-  }
-  return null;
-}
-
-function saveConfig(config: CocoreConfig): void {
-  mkdirSync(CONFIG_DIR, { recursive: true });
-  writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), "utf-8");
-}
 
 // ── Model capability derivation ──────────────────────────────────────────────
 
@@ -1147,10 +1124,8 @@ function deriveModelCapabilities(modelId: string): ModelCapabilities {
 
 // ── Provider registration ────────────────────────────────────────────────────
 
-async function registerCocoreProvider(pi: ExtensionAPI, apiKey: string): Promise<number> {
-  const response = await fetch(`${BASE_URL}/models`, {
-    headers: { Authorization: `Bearer ${apiKey}` },
-  });
+async function registerCocoreProvider(pi: ExtensionAPI): Promise<number> {
+  const response = await fetch(`${BASE_URL}/models`);
 
   if (!response.ok) {
     const body = await response.text().catch(() => "");
@@ -1176,10 +1151,10 @@ async function registerCocoreProvider(pi: ExtensionAPI, apiKey: string): Promise
       };
     });
 
-  pi.registerProvider("cocore", {
-    name: "Co/Core",
+  pi.registerProvider(PROVIDER_ID, {
+    name: PROVIDER_NAME,
     baseUrl: BASE_URL,
-    apiKey,
+    apiKey: "local",
     api: "openai-completions",
     models,
     streamSimple: streamCocore,
@@ -1200,73 +1175,15 @@ function getModelFamily(modelId: string): "gemma" | "qwen" | null {
 // ── Extension entry point ────────────────────────────────────────────────────
 
 export default async function (pi: ExtensionAPI) {
-  const config = loadConfig();
-
-  // ── Happy path: API key already saved ──────────────────────────────────
-  if (config?.apiKey) {
-    try {
-      const count = await registerCocoreProvider(pi, config.apiKey);
-      console.log(`[cocore] Registered ${count} model(s)`);
-    } catch (err) {
-      console.error(`[cocore] ${err instanceof Error ? err.message : err}`);
-    }
-    registerEventHandlers(pi);
-    return;
-  }
-
-  // ── First run: prompt for API key on session start ─────────────────────
-  let setupDone = false;
-
-  pi.on("session_start", async (_event, ctx) => {
-    if (setupDone) return;
-    setupDone = true;
-
-    // Re-check config in case another process saved it
-    const fresh = loadConfig();
-    if (fresh?.apiKey) {
-      try {
-        await registerCocoreProvider(pi, fresh.apiKey);
-        ctx.ui.notify("Co/Core provider registered!", "info");
-      } catch (err) {
-        ctx.ui.notify(
-          `Co/Core registration failed: ${err instanceof Error ? err.message : err}`,
-          "error"
-        );
-      }
-      registerEventHandlers(pi);
-      return;
-    }
-
-    const apiKey = await ctx.ui.input(
-      "Enter your Co/Core API key (from console.cocore.dev):",
-      { password: true }
+  try {
+    const count = await registerCocoreProvider(pi);
+    console.log(`[cocore-local] Registered ${count} model(s) from ${BASE_URL}`);
+  } catch (err) {
+    console.error(
+      `[cocore-local] ${err instanceof Error ? err.message : err} ` +
+        `(is the cocore-local gateway running on ${BASE_URL}?)`,
     );
-
-    if (!apiKey?.trim()) {
-      ctx.ui.notify(
-        "Co/Core setup skipped. Run /cocore-setup when ready.",
-        "warning"
-      );
-      return;
-    }
-
-    saveConfig({ apiKey: apiKey.trim() });
-
-    try {
-      const count = await registerCocoreProvider(pi, apiKey.trim());
-      ctx.ui.notify(`Co/Core ready — ${count} model(s) available.`, "info");
-      console.log(`[cocore] Registered ${count} model(s)`);
-    } catch (err) {
-      ctx.ui.notify(
-        `Co/Core: ${err instanceof Error ? err.message : err}`,
-        "error"
-      );
-    }
-
-    registerEventHandlers(pi);
-  });
-
-  // Register event handlers immediately (setup command still works)
+  }
   registerEventHandlers(pi);
 }
 
@@ -1290,7 +1207,7 @@ function registerEventHandlers(pi: ExtensionAPI) {
     const modelId = (event.message as any).model as string | undefined;
     const provider = (event.message as any).provider as string | undefined;
 
-    if (provider !== "cocore") return;
+    if (provider !== PROVIDER_ID) return;
 
     const family = getModelFamily(modelId ?? "");
     if (!family) return; // Not a Gemma or Qwen model
@@ -1302,31 +1219,4 @@ function registerEventHandlers(pi: ExtensionAPI) {
     return { message: fixed as any };
   });
 
-  // ── Manual setup command ───────────────────────────────────────────────
-  pi.registerCommand("cocore-setup", {
-    description: "Configure or reconfigure your Co/Core API key",
-    handler: async (_args, ctx) => {
-      const existing = loadConfig();
-      const prompt = existing?.apiKey
-        ? "Enter a new Co/Core API key (leave blank to keep current):"
-        : "Enter your Co/Core API key (from console.cocore.dev):";
-
-      const apiKey = await ctx.ui.input(prompt, { password: true });
-
-      if (!apiKey?.trim()) {
-        if (existing?.apiKey) {
-          ctx.ui.notify("Co/Core API key unchanged.", "info");
-        } else {
-          ctx.ui.notify("Co/Core setup skipped.", "warning");
-        }
-        return;
-      }
-
-      saveConfig({ apiKey: apiKey.trim() });
-      ctx.ui.notify(
-        "Co/Core API key saved. Restart pi or run /reload to activate.",
-        "info"
-      );
-    },
-  });
 }

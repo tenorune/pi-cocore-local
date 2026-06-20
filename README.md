@@ -8,7 +8,8 @@ instead of the cocore.dev network. No API key — it points at
 ## Install
 
 ```bash
-pi install ~/Public/pi-cocore-local
+git clone <this-repo>
+pi install ./pi-cocore-local   # or the path wherever you cloned it
 ```
 
 Requires the cocore-local gateway to be running.

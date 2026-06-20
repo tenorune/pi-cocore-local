@@ -1,7 +1,7 @@
 # pi-cocore-local
 
 A [pi](https://pi.dev) provider that talks to your own machine's cocore/MLX
-engines through the local [cocore-local-gateway](../cocore-local-gateway),
+engines through the local [cocore-local-gateway](https://github.com/tenorune/cocore-local-gateway),
 instead of the cocore.dev network. No API key — it points at
 `http://127.0.0.1:1234/v1` (override with `COCORE_LOCAL_BASE_URL`).
 

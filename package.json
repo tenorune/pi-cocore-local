@@ -1,0 +1,8 @@
+{
+  "name": "pi-cocore-local",
+  "version": "1.0.0",
+  "description": "Local provider for pi — talk to your machine's cocore/MLX engines via the cocore-local gateway",
+  "keywords": ["pi-package", "cocore", "mlx", "local", "apple-silicon"],
+  "pi": { "extensions": ["./extensions"] },
+  "license": "MIT"
+}
